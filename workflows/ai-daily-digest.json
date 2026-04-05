@@ -1,0 +1,121 @@
+{
+  "name": "AI Daily Digest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 24, "triggerAtHour": 8 }]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Daily 8AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=artificial+intelligence+machine+learning&hl=en-US&gl=US&ceid=US:en",
+        "options": {}
+      },
+      "id": "fetch-ai-news",
+      "name": "Fetch AI News RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [220, -100]
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=software+engineering+devops+cloud&hl=en-US&gl=US&ceid=US:en",
+        "options": {}
+      },
+      "id": "fetch-swe-news",
+      "name": "Fetch SWE News RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1,
+      "position": [220, 100]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "append",
+        "options": {}
+      },
+      "id": "merge-feeds",
+      "name": "Merge Feeds",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      },
+      "id": "limit-items",
+      "name": "Limit to Top 15",
+      "type": "n8n-nodes-base.limit",
+      "typeVersion": 1,
+      "position": [660, 0],
+      "parameters_extra": { "maxItems": 15 }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine all article titles and snippets into a prompt\nconst articles = $input.all().map((item, i) => {\n  const d = item.json;\n  return `${i+1}. ${d.title || 'No title'}\\n   ${d.contentSnippet || d.content || 'No description'}\\n   Link: ${d.link || ''}`;\n}).join('\\n\\n');\n\nconst prompt = `You are a tech news curator. Summarize the following articles into a concise daily digest email. Group them by topic (AI/ML, Software Engineering, Cloud/DevOps). For each article, write a 1-2 sentence summary and include the link. End with a \"Key Takeaway\" section with 3 bullet points.\n\nArticles:\n${articles}\n\nFormat the output as clean HTML for an email.`;\n\nreturn [{ json: { prompt, articleCount: $input.all().length } }];"
+      },
+      "id": "build-prompt",
+      "name": "Build AI Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "content": "={{ $json.prompt }}"
+            }
+          ]
+        },
+        "options": {
+          "maxTokens": 2000,
+          "temperature": 0.3
+        }
+      },
+      "id": "ai-summarize",
+      "name": "AI Summarize",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1,
+      "position": [1100, 0],
+      "notes": "Replace with local LLM node or HTTP Request to your local model endpoint if not using OpenAI"
+    },
+    {
+      "parameters": {
+        "fromEmail": "your-email@gmail.com",
+        "toEmail": "visheshverma080@gmail.com",
+        "subject": "=🤖 Your AI Daily Digest — {{ $now.format('MMM dd, yyyy') }}",
+        "html": "={{ $json.message.content }}",
+        "options": {}
+      },
+      "id": "send-email",
+      "name": "Send Digest Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1320, 0]
+    }
+  ],
+  "connections": {
+    "Daily 8AM Trigger": { "main": [[{ "node": "Fetch AI News RSS", "type": "main", "index": 0 }, { "node": "Fetch SWE News RSS", "type": "main", "index": 0 }]] },
+    "Fetch AI News RSS": { "main": [[{ "node": "Merge Feeds", "type": "main", "index": 0 }]] },
+    "Fetch SWE News RSS": { "main": [[{ "node": "Merge Feeds", "type": "main", "index": 1 }]] },
+    "Merge Feeds": { "main": [[{ "node": "Limit to Top 15", "type": "main", "index": 0 }]] },
+    "Limit to Top 15": { "main": [[{ "node": "Build AI Prompt", "type": "main", "index": 0 }]] },
+    "Build AI Prompt": { "main": [[{ "node": "AI Summarize", "type": "main", "index": 0 }]] },
+    "AI Summarize": { "main": [[{ "node": "Send Digest Email", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "automation" }, { "name": "ai" }, { "name": "daily-digest" }]
+}

@@ -1,0 +1,160 @@
+{
+  "name": "Auto GitHub PR Reviewer",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "github-pr-review",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "github-webhook",
+      "name": "GitHub Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "github-pr-webhook",
+      "notes": "Configure this webhook URL in your GitHub repo settings → Webhooks → Payload URL"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": false },
+          "conditions": [
+            { "leftValue": "={{ $json.body.action }}", "rightValue": "opened", "operator": { "type": "string", "operation": "equals" } }
+          ]
+        }
+      },
+      "id": "check-pr-opened",
+      "name": "Is PR Opened?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const pr = $input.first().json.body.pull_request;\nconst repo = $input.first().json.body.repository;\n\nreturn [{\n  json: {\n    prNumber: pr.number,\n    prTitle: pr.title,\n    prBody: pr.body || '',\n    prUrl: pr.html_url,\n    diffUrl: pr.diff_url,\n    repoFullName: repo.full_name,\n    repoOwner: repo.owner.login,\n    repoName: repo.name,\n    author: pr.user.login,\n    branch: pr.head.ref,\n    baseBranch: pr.base.ref\n  }\n}];"
+      },
+      "id": "extract-pr-info",
+      "name": "Extract PR Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, -100]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.diffUrl }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "fetch-diff",
+      "name": "Fetch PR Diff",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, -100],
+      "notes": "Uses GitHub token for private repos"
+    },
+    {
+      "parameters": {
+        "jsCode": "const diff = $input.first().json.data || $input.first().json.body || '';\nconst prInfo = $('Extract PR Info').first().json;\n\n// Extract only added/modified lines from the diff\nconst lines = (typeof diff === 'string' ? diff : JSON.stringify(diff)).split('\\n');\nconst changes = lines.filter(l => l.startsWith('+') && !l.startsWith('+++')).join('\\n');\n\n// Detect language from file extensions in diff\nconst fileExts = [...new Set(lines.filter(l => l.startsWith('diff --git')).map(l => {\n  const match = l.match(/\\.([a-zA-Z]+)$/);\n  return match ? match[1] : 'unknown';\n}))];\n\nconst langMap = { py: 'python', js: 'javascript', ts: 'typescript', java: 'java', go: 'go', rs: 'rust', c: 'c', cpp: 'c' };\nconst language = langMap[fileExts[0]] || 'python';\n\nreturn [{\n  json: {\n    code: changes.substring(0, 4000),\n    language: language,\n    prInfo: prInfo,\n    fileTypes: fileExts\n  }\n}];"
+      },
+      "id": "parse-diff",
+      "name": "Parse Diff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, -100]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8000/api/review",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "code", "value": "={{ $json.code }}" },
+            { "name": "language", "value": "={{ $json.language }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "call-codereviewbot",
+      "name": "Call CodeReviewBot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, -100],
+      "notes": "Calls your local CodeReviewBot API"
+    },
+    {
+      "parameters": {
+        "jsCode": "const review = $input.first().json;\nconst prInfo = $('Parse Diff').first().json.prInfo;\n\n// Build a markdown comment for the PR\nlet comment = `## 🔍 CodeReviewBot — Automated Review\\n\\n`;\ncomment += `**Score:** ${review.score}/100\\n`;\ncomment += `**Summary:** ${review.summary}\\n\\n`;\n\nif (review.findings && review.findings.length > 0) {\n  comment += `### Findings\\n\\n`;\n  comment += `| Severity | Line | Category | Message | Suggestion |\\n`;\n  comment += `|----------|------|----------|---------|------------|\\n`;\n  review.findings.forEach(f => {\n    const icon = { Critical: '🔴', High: '🟠', Medium: '🟡', Low: '🔵', Info: 'ℹ️' }[f.severity] || '❓';\n    comment += `| ${icon} ${f.severity} | L${f.line} | ${f.category} | ${f.message} | ${f.suggestion} |\\n`;\n  });\n} else {\n  comment += `✅ No issues found — code looks clean!\\n`;\n}\n\ncomment += `\\n---\\n*Automated review by [CodeReviewBot](https://github.com/visheshv1/CodeReviewBot)*`;\n\nreturn [{\n  json: {\n    comment: comment,\n    repoOwner: prInfo.repoOwner,\n    repoName: prInfo.repoName,\n    prNumber: prInfo.prNumber,\n    score: review.score\n  }\n}];"
+      },
+      "id": "format-review-comment",
+      "name": "Format Review Comment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, -100]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{ $json.repoOwner }}/{{ $json.repoName }}/issues/{{ $json.prNumber }}/comments",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "body", "value": "={{ $json.comment }}" }
+          ]
+        },
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "headers": { "Accept": "application/vnd.github.v3+json" }
+        }
+      },
+      "id": "post-comment",
+      "name": "Post PR Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, -100],
+      "notes": "Posts the review as a comment on the GitHub PR"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"reviewed\", \"score\": {{ $json.score }} }",
+        "options": {}
+      },
+      "id": "respond-ok",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1760, -100]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\": \"skipped\", \"reason\": \"Not a PR open event\"}",
+        "options": {}
+      },
+      "id": "respond-skip",
+      "name": "Respond Skip",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [440, 100]
+    }
+  ],
+  "connections": {
+    "GitHub Webhook": { "main": [[{ "node": "Is PR Opened?", "type": "main", "index": 0 }]] },
+    "Is PR Opened?": {
+      "main": [
+        [{ "node": "Extract PR Info", "type": "main", "index": 0 }],
+        [{ "node": "Respond Skip", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract PR Info": { "main": [[{ "node": "Fetch PR Diff", "type": "main", "index": 0 }]] },
+    "Fetch PR Diff": { "main": [[{ "node": "Parse Diff", "type": "main", "index": 0 }]] },
+    "Parse Diff": { "main": [[{ "node": "Call CodeReviewBot", "type": "main", "index": 0 }]] },
+    "Call CodeReviewBot": { "main": [[{ "node": "Format Review Comment", "type": "main", "index": 0 }]] },
+    "Format Review Comment": { "main": [[{ "node": "Post PR Comment", "type": "main", "index": 0 }, { "node": "Respond OK", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "tags": [{ "name": "github" }, { "name": "ci-cd" }, { "name": "code-review" }, { "name": "automation" }]
+}
